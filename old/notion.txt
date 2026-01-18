@@ -1,0 +1,15 @@
+ # NEW: Notion MCP Server (HTTP-Transport für n8n)
+  mcp-notion:
+    image: mcp/notion:latest
+    container_name: mcp-notion
+    environment:
+      # Notion-Integrationstoken (ntn_****) – in .env setzen
+      NOTION_TOKEN: ${NOTION_TOKEN:?set in .env}
+      # HTTP-Auth-Token für MCP (/mcp) – in .env setzen
+      AUTH_TOKEN: ${MCP_NOTION_AUTH_TOKEN:?set in .env}
+    command: ["--transport","http","--port","3000"]
+    # Intern erreichbar als http://mcp-notion:3000/mcp
+    # Optional extern freigeben:
+    # ports:
+    #   - "8002:3000"
+    restart: unless-stopped

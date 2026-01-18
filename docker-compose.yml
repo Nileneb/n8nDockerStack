@@ -1,0 +1,159 @@
+
+services:
+  n8n:
+    image: docker.n8n.io/n8nio/n8n:latest
+    container_name: n8n
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_HOST: n8n.linn.games
+      N8N_PROTOCOL: https
+      WEBHOOK_URL: https://n8n.linn.games/
+      N8N_PROXY_HOPS: "1"
+      N8N_SECURE_COOKIE: "true"
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      N8N_RUNNERS_ENABLED: "true"
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: postgres
+      DB_POSTGRESDB_PORT: "5432"
+      DB_POSTGRESDB_DATABASE: n8n
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:?set in .env}
+      DB_POSTGRESDB_SCHEMA: public
+      DB_POSTGRESDB_POOL_MAX: "10"
+      DB_POSTGRESDB_POOL_MIN: "2"
+      N8N_COMMUNITY_PACKAGES_ALLOW_TOOL_USAGE: "true"
+      N8N_POSTHOG_ENABLED: "false"
+      NODE_FUNCTION_ALLOW_BUILTIN: crypto,fs,
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./datasets:/data/datasets
+    networks:
+      - n8n-internal
+      - linn-services
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: postgres
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_DB: n8n
+      POSTGRES_USER: n8n
+      POSTGRES_PASSWORD: ${N8N_DB_PASSWORD:?set in .env}
+    command:
+      - "postgres"
+      - "-c"
+      - "shared_preload_libraries=pg_stat_statements"
+      - "-c"
+      - "pg_stat_statements.track=all"
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - ./init-db.sql:/docker-entrypoint-initdb.d/init-db.sql
+    networks:
+      - n8n-internal
+      - linn-services
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U n8n -d n8n"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  # DuckDuckGo MCP via supergateway (SSE)
+  mcp-duck:
+    image: ghcr.io/nileneb/duckduck:latest
+    container_name: mcp-duck
+    stdin_open: true
+    entrypoint: ["duckduckgo-mcp-server"]
+    command:
+      [ "--sse",
+        "--baseUrl", "http://0.0.0.0:8004",
+        "--port", "8004"
+      ]
+    environment:
+      PYTHONUNBUFFERED: "1"
+    ports:
+      - "8004:8004"
+    networks:
+      - n8n-internal
+    restart: unless-stopped
+
+  # Paper-Search MCP separat (SSE)
+  mcp-paper-search:
+    build:
+      context: .
+      dockerfile: Dockerfile.paper-search
+    image: openags/paper-search-mcp:latest
+    container_name: mcp-paper-search
+    stdin_open: true
+    command: ["python", "-m", "paper_search_mcp.server"]
+    ports:
+      - "8001:8001"
+    networks:
+      - n8n-internal
+    restart: unless-stopped
+    environment:
+      SEMANTIC_SCHOLAR_API_KEY: "" # Optional: For enhanced Semantic Scholar features
+
+  # Postgres MCP Server (SSE)
+  mcp-postgres:
+    image: crystaldba/postgres-mcp:latest
+    container_name: mcp-postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    command: ["--access-mode=unrestricted", "--transport=sse", "--sse-port=8002"]
+    environment:
+      DATABASE_URI: "postgresql://n8n:${N8N_DB_PASSWORD}@postgres:5432/n8n"
+    ports:
+      - "8002:8002"
+    networks:
+      - n8n-internal
+    restart: unless-stopped
+
+  # Weaviate Vektor-DB
+  weaviate:
+    image: cr.weaviate.io/semitechnologies/weaviate:1.23.7
+    container_name: weaviate
+    restart: unless-stopped
+    command: ["--host","0.0.0.0","--port","8080","--scheme","http"]
+    ports:
+      - "8085:8080"
+      - "50051:50051"
+    environment:
+      QUERY_DEFAULTS_LIMIT: 25
+      AUTHENTICATION_ANONYMOUS_ACCESS_ENABLED: 'false'
+      AUTHENTICATION_APIKEY_ENABLED: 'true'
+      AUTHENTICATION_APIKEY_ALLOWED_KEYS: ${WEAVIATE_API_KEY:?set in .env}
+      AUTHENTICATION_APIKEY_USERS: "admin"
+      PERSISTENCE_DATA_PATH: "/var/lib/weaviate"
+      DEFAULT_VECTORIZER_MODULE: "none"
+      CLUSTER_HOSTNAME: "node1"
+    volumes:
+      - weaviate_data:/var/lib/weaviate
+    networks:
+      - n8n-internal
+
+networks:
+  # Internal n8n stack network
+  n8n-internal:
+    driver: bridge
+
+  # Shared network for inter-service communication across all stacks
+  # -----------------------------------------------------------
+  # This external network allows services from different docker-compose files to communicate.
+  # Both the app.vitakiez and n8n stacks connect to this network to enable API calls.
+  # Must be created externally: docker network create linn-services
+  # -----------------------------------------------------------
+  linn-services:
+    external: true
+
+volumes:
+  n8n_data:
+  pg_data:
+  weaviate_data:
